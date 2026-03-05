@@ -1,4 +1,5 @@
 require('dotenv').config();
+const cors = require('cors');
 
 console.log('DB_USER:', process.env.DB_USER);   // debe mostrar 'root'
 console.log('DB_HOST:', process.env.DB_HOST);
@@ -11,6 +12,7 @@ const productsRoutes = require('./routes/products_routes');
 const tendersRoutes  = require('./routes/tenders_routes');
 
 app.use(express.json());
+app.use(cors({ origin: 'http://localhost:5173' })); // Ajusta el origen según tu frontend
 
 // Rutas
 app.use('/api/empresa',  empresaRoutes);

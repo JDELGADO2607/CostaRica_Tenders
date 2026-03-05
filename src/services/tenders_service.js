@@ -12,8 +12,8 @@ const getRelevantTendersByClientId = async (clientId, status = null) => {
             const statusClause = status ? 'WHERE STATUSOF LIKE ?' : '';
             const statusParams = status ? [`%${status}%`] : [];
         const [tenders] = await pool.query(
-        `SELECT IDLIC, IDOF, APTIMEOF, ENDTIMEOF, STATUSOF, DESCOF
-         FROM LICITACIONES
+        `SELECT l.IDLIC, l.IDOF, l.APTIMEOF, l.ENDTIMEOF, l.STATUSOF, l.DESCOF, l.ESTMONTOOF, e.NOMBREENT
+         FROM LICITACIONES l JOIN EMPRESAS e ON l.IDENTFK = e.IDENTIDFK
          ${statusClause}
          ORDER BY ENDTIMEOF DESC`,
          statusParams ? [statusParams] : []
