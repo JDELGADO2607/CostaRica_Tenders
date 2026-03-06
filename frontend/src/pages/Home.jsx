@@ -81,7 +81,7 @@ export default function Home() {
                     <td className="px-5 py-3 text-gray-500 font-mono text-xs">{t.IDOF}</td>
                     <td className="px-5 py-3 text-gray-900 font-medium max-w-xs truncate">{t.DESCOF}</td>
                     <td className="px-5 py-3 text-gray-600">{t.NOMBREENT || '--'}</td>
-                    <td className="px-5 py-3 text-gray-600">{formatMoney(t.ESTMONTOOF)}</td>
+                    <td className="px-5 py-3 text-gray-600">{(t.ESTMONTOOF)}</td>
                     <td className="px-5 py-3 text-gray-500">{formatDateTime(t.ENDTIMEOF)}</td>
                   </tr>
                 ))}

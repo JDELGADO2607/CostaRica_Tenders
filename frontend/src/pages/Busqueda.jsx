@@ -90,7 +90,7 @@ export default function Busqueda() {
                           {badge.label}
                         </span>
                       </td>
-                      <td className="px-5 py-3 text-gray-600">{formatMoney(t.ESTMONTOOF)}</td>
+                      <td className="px-5 py-3 text-gray-600">{(t.ESTMONTOOF)}</td>
                       <td className="px-5 py-3 text-gray-500">{formatDate(t.APTIMEOF)}</td>
                       <td className="px-5 py-3 text-gray-500">{formatDateTime(t.ENDTIMEOF)}</td>
                     </tr>

@@ -97,7 +97,7 @@ export default function LicitacionDetalle() {
           </div>
           <div>
             <p className="text-xs text-gray-500 uppercase tracking-wider font-medium">Monto estimado</p>
-            <p className="text-sm text-gray-900 mt-0.5 font-semibold">{formatMoney(t.ESTMONTOOF)}</p>
+            <p className="text-sm text-gray-900 mt-0.5 font-semibold">{(t.ESTMONTOOF)}</p>
           </div>
           <div>
             <p className="text-xs text-gray-500 uppercase tracking-wider font-medium">Plazo</p>
@@ -138,7 +138,7 @@ export default function LicitacionDetalle() {
                     <td className="px-5 py-3 text-gray-900">{p.NAMEPROD}</td>
                     <td className="px-5 py-3 text-gray-500 font-mono text-xs">{p.CODPROD}</td>
                     <td className="px-5 py-3 text-gray-600">{p.CANTIDADSOL}</td>
-                    <td className="px-5 py-3 text-gray-600">{p.PRECIOUNI != null ? formatMoney(p.PRECIOUNI) : 'CRC 0'}</td>
+                    <td className="px-5 py-3 text-gray-600">{p.PRECIOUNI != null ? (p.PRECIOUNI) : 'CRC 0'}</td>
                   </tr>
                 ))}
               </tbody>
