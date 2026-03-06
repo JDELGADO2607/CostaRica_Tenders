@@ -25,3 +25,9 @@ app.listen(PORT, () => {
     console.log(`Servidor corriendo en puerto ${PORT}`);
     initCronJobs();
 });
+
+app.listen(PORT, () => {
+    console.log(`Servidor corriendo en DB ${process.env.DB_NAME}`);
+    initCronJobs();
+}
+);

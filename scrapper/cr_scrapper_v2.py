@@ -119,14 +119,9 @@ def get_date_range(conn):
 
     return start_date, end_date
 
-def to_search(conn, start_date = None, end_date = None):
-
-    driver = start_driver()
-    start_date, end_date = get_date_range(conn)
+def to_search(conn, driver, wait ,start_date = None, end_date = None):
 
     driver.get("https://www.sicop.go.cr/app/")
-
-    wait = WebDriverWait(driver, 30)
 
 
     next_boton = wait.until(EC.presence_of_element_located((By.XPATH, "/html/body/app-root/div/app-public-layout/app-landing/div/div[3]/p-card[2]/div/div[2]/div[3]/p-button/button")))
@@ -174,9 +169,9 @@ def to_search(conn, start_date = None, end_date = None):
 
     return driver, wait
 
-def get_tender_data(conn):
+def get_tender_data(conn, driver = None, wait = None):
 
-    driver, wait = to_search(conn)
+    driver, wait = to_search(conn, driver, wait)
 
     # Initialize empty list to collect data
     data_list = []
@@ -358,14 +353,12 @@ def insert_to_db(conn, cursor, data, data_row_idx, institution_name, start_date,
         print(f"[ERROR] Fila {data_row_idx} — {err}")
         return None
 
-def get_db_data(data, driver):
+def get_db_data(data, driver, wait):
     
     ids_insertadas = []
 
     for i in range(len(data)):
         driver.get("https://www.sicop.go.cr/app/")
-
-        wait = WebDriverWait(driver, 30)
 
         next_boton = wait.until(EC.presence_of_element_located((By.XPATH, "/html/body/app-root/div/app-public-layout/app-landing/div/div[3]/p-card[2]/div/div[2]/div[3]/p-button/button")))
 
@@ -510,7 +503,6 @@ def get_db_data(data, driver):
         print(f"[OK] Licitación {i+1}/{len(data)} — {key} | Productos: {len(df_prodSol)}")
         time.sleep(2)
     
-    driver.quit()
     return ids_insertadas
 
 def get_new_tenders(conn, ids_insertadas):
@@ -690,6 +682,92 @@ def client_notification(email_cliente, licitaciones):
 
     print(f"[EMAIL] Notificación enviada a {email_cliente} ({len(licitaciones)} licitaciones)")
 
+
+def update_existing_statuses(conn, driver, wait):
+    """Re-visita licitaciones activas vencidas y actualiza su STATUSOF."""
+    
+    cursor_select = conn.cursor(dictionary=True)  # solo para el SELECT
+    cursor_update = conn.cursor()                  # solo para los UPDATE
+
+    cursor_select.execute("""
+        SELECT IDLIC, IDOF FROM LICITACIONES 
+        WHERE STATUSOF NOT IN ('Adjudicado', 'Desierto', 'Suspendido', 'Cancelado')
+        AND ENDTIMEOF < NOW()
+    """)
+    licitaciones_vencidas = cursor_select.fetchall()
+    cursor_select.close()  # ciérralo inmediatamente, ya no lo necesitas
+
+    if not licitaciones_vencidas:
+        print("[INFO] No hay licitaciones vencidas pendientes de actualizar.")
+        return
+
+    print(f"[INFO] {len(licitaciones_vencidas)} licitaciones a actualizar.")
+
+    for lic in licitaciones_vencidas:
+        try:
+            # ── 1. Ir a home ──────────────────────────────────────────
+            driver.get("https://www.sicop.go.cr/app/")
+
+            next_boton = wait.until(EC.presence_of_element_located((
+                By.XPATH,
+                "/html/body/app-root/div/app-public-layout/app-landing/div/div[3]/p-card[2]/div/div[2]/div[3]/p-button/button"
+            )))
+            driver.execute_script("arguments[0].scrollIntoView();", next_boton)
+            time.sleep(2)
+            driver.execute_script("arguments[0].click();", next_boton)
+            time.sleep(10)
+
+            # ── 2. Entrar al iframe ───────────────────────────────────
+            iframes = driver.find_elements(By.TAG_NAME, "iframe")
+            if iframes:
+                driver.switch_to.frame(iframes[0])
+            time.sleep(2)
+
+            # ── 3. Buscar por número de procedimiento ─────────────────
+            key = re.findall(r'\S+', lic['IDOF'])[0]
+
+            search_input = wait.until(EC.presence_of_element_located((
+                By.CSS_SELECTOR, "input[name='cartelNoNm']"
+            )))
+            driver.execute_script("arguments[0].scrollIntoView();", search_input)
+            time.sleep(0.5)
+            search_input.click()
+            search_input.send_keys(key)
+
+            driver.find_element(
+                By.XPATH,
+                "/html/body/div/div/div[2]/form[2]/table/tbody/tr[2]/td/span/a"
+            ).click()
+            time.sleep(2)
+
+            # ── 4. Abrir detalle ──────────────────────────────────────
+            detail_link = wait.until(EC.presence_of_element_located((
+                By.CSS_SELECTOR, "a[class='epa']"
+            )))
+            driver.execute_script("arguments[0].scrollIntoView();", detail_link)
+            driver.execute_script("arguments[0].click();", detail_link)
+
+            # ── 5. Extraer estado ─────────────────────────────────────
+            td_state = driver.find_element(
+                By.XPATH,
+                "//th[@class='epcthl' and normalize-space()='Estado del concurso']/following-sibling::td[@class='eptdl']"
+            )
+            nuevo_estado = td_state.text.strip()
+            print(f"[DEBUG] {lic['IDOF']} — estado extraído: '{nuevo_estado}'")
+
+            # ── 6. Actualizar en BD ───────────────────────────────────
+            cursor_update.execute(
+                "UPDATE LICITACIONES SET STATUSOF = %s WHERE IDLIC = %s",
+                (nuevo_estado, lic['IDLIC'])
+            )
+            conn.commit()
+            print(f"[UPDATE] {lic['IDOF']} → {nuevo_estado}")
+
+        except Exception as e:
+            print(f"[ERROR] No se pudo actualizar {lic['IDOF']}: {e}")
+            continue
+
+    cursor_update.close()
 def run_scraper():
 
     print("\n" + "="*50)
@@ -700,10 +778,15 @@ def run_scraper():
     print("[OK] Conexión a BD establecida")
     cursor.execute("SET SESSION group_concat_max_len = 100000")
 
-    driver = None
+    driver = start_driver()          # ← aquí
+    wait = WebDriverWait(driver, 30) # ← aquí
+
     try:
+        print("\n[0/6] Actualizando estados de licitaciones vencidas...")
+        update_existing_statuses(conn, driver, wait)
+
         print("\n[1/6] Iniciando scrapping de licitaciones...")
-        data, driver = get_tender_data(conn)
+        data, driver = get_tender_data(conn, driver, wait)
         print(f"[1/6] Scrapping completado — {len(data)} registros crudos")
 
         print("\n[2/6] Filtrando licitaciones relevantes...")
@@ -715,8 +798,7 @@ def run_scraper():
             return
 
         print("\n[3/6] Extrayendo detalle e insertando en BD...")
-        ids_insertadas = get_db_data(data, driver)
-        driver = None
+        ids_insertadas = get_db_data(data, driver, wait)
         print(f"[3/6] Inserción completada — {len(ids_insertadas)} licitaciones insertadas")
 
         print("\n[4/6] Obteniendo licitaciones nuevas de BD...")
@@ -728,7 +810,6 @@ def run_scraper():
         print(f"[5/6] {len(clientes)} clientes encontrados")
 
         print("\n[6/6] Procesando notificaciones...")
-        notificados = 0
         for cliente in clientes:
             matches = find_matching_tenders(cliente['productos'], nuevas, conn)
             matches_sin_notificar = [m for m in matches if not already_notified(conn, cliente['IDEMPRESA'], m['IDLIC'])]
@@ -736,11 +817,10 @@ def run_scraper():
                 try:
                     client_notification(cliente['CORREOEMPRESA'], matches_sin_notificar)
                     register_notifications(conn, cliente['IDEMPRESA'], matches_sin_notificar)
-                    notificados += 1
                     print(f"  [EMAIL] Enviado a {cliente['CORREOEMPRESA']}")
                 except Exception as email_err:
                     print(f"  [ERROR EMAIL] {cliente['CORREOEMPRESA']} — {email_err}")
-                    
+
     except Exception as e:
         print(f"\n[ERROR] run_scraper falló en ejecución: {e}")
 
@@ -755,8 +835,6 @@ def run_scraper():
         print(f"\n[DONE] Ciclo completado — {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         print("="*50 + "\n")
 
-
-schedule.every(2).hours.do(run_scraper)
 
 run_scraper()  # Correr inmediatamente al iniciar
 

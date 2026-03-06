@@ -52,17 +52,19 @@ const getRelevantTendersByClientId = async (clientId, status = null) => {
 };
 
 const getTenderDetailsById = async (tenderId) => {
-
     try {
         const [tender] = await pool.query(
-            'SELECT IDOF, APTIMEOF, ENDTIMEOF, STATUSOF, DESCOF, ESTMONTOOF, PLAZOOF FROM LICITACIONES WHERE IDLIC = ?',
+            `SELECT IDOF, APTIMEOF, ENDTIMEOF, STATUSOF, DESCOF, 
+             CAST(ESTMONTOOF AS CHAR) AS ESTMONTOOF, PLAZOOF 
+             FROM LICITACIONES WHERE IDLIC = ?`,
             [tenderId]
         );
 
         if (tender.length === 0) throw new Error('Licitación no encontrada');
 
         const [products] = await pool.query(
-            `SELECT p.IDPROD, p.CODPROD, p.NAMEPROD, ps.CANTIDADSOL, ps.PRECIOUNI
+            `SELECT p.IDPROD, p.CODPROD, p.NAMEPROD, ps.CANTIDADSOL, 
+             CAST(ps.PRECIOUNI AS CHAR) AS PRECIOUNI
              FROM PRODUCTOS_SOLICITADOS ps
              JOIN PRODUCTOS p ON ps.IDPRODFL = p.IDPROD
              WHERE ps.IDLICFK = ?`,
