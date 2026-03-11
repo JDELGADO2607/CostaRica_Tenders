@@ -13,7 +13,7 @@ const getRelevantTendersByClientId = async (clientId, status = null) => {
             const statusParams = status ? [`%${status}%`] : [];
         const [tenders] = await pool.query(
         `SELECT l.IDLIC, l.IDOF, l.APTIMEOF, l.ENDTIMEOF, l.STATUSOF, l.DESCOF, l.ESTMONTOOF, e.NOMBREENT
-         FROM LICITACIONES l JOIN EMPRESAS e ON l.IDENTFK = e.IDENTIDFK
+         FROM LICITACIONES l JOIN EMPRESA e ON l.IDENTFK = e.IDENTIDFK
          ${statusClause}
          ORDER BY ENDTIMEOF DESC`,
          statusParams ? [statusParams] : []
@@ -78,9 +78,78 @@ const getTenderDetailsById = async (tenderId) => {
     }
 };
         
+const getTendersByWords = async (clientId, status = null) => {
+    try {
+        const statusClause = status ? "AND l.STATUSOF LIKE ?" : "";
+        const params = status
+            ? [clientId, `%${status}%`]
+            : [clientId];
+
+        const [tenders] = await pool.query(
+            `SELECT l.IDLIC, l.IDOF, l.APTIMEOF, l.ENDTIMEOF, l.STATUSOF, l.DESCOF
+             FROM LICITACIONES l
+             JOIN LICITACIONES_EMPRESA le ON le.IDLICFK = l.IDLIC
+             WHERE le.IDEMPFK = ?
+             AND le.MATCH_TYPE = 'PALABRA'
+             ${statusClause}
+             ORDER BY l.ENDTIMEOF DESC`,
+            params
+        );
+
+        return tenders;
+
+    } catch (error) {
+        throw new Error('Error al obtener licitaciones por palabras: ' + error.message);
+    }
+};
+
+const searchTenders = async (clientId, { keyword, institution, tenderId, productName } = {}) => {
+    try {
+        const conditions = ['le.IDEMPFK = ?'];
+        const params = [clientId];
+
+        if (tenderId) {
+            conditions.push('l.IDOF LIKE ?');
+            params.push(`%${tenderId}%`);
+        }
+        if (productName) {
+            conditions.push('l.DESCOF LIKE ?');
+            params.push(`%${productName}%`);
+        }
+        if (keyword) {
+            conditions.push('l.DESCOF LIKE ?');
+            params.push(`%${keyword}%`);
+        }
+        if (institution) {
+            conditions.push('e.NOMBREENT LIKE ?');
+            params.push(`%${institution}%`);
+        }
+
+        const whereClause = conditions.join(' AND ');
+
+        const [tenders] = await pool.query(
+            `SELECT l.IDLIC, l.IDOF, l.APTIMEOF, l.ENDTIMEOF, l.STATUSOF,
+                    l.DESCOF, l.ESTMONTOOF, e.NOMBREENT, le.MATCH_TYPE
+             FROM LICITACIONES l
+             JOIN LICITACIONES_EMPRESA le ON le.IDLICFK = l.IDLIC
+             JOIN entidades e ON e.IDENTIDFK = l.IDENTFK
+             WHERE ${whereClause}
+             ORDER BY l.ENDTIMEOF DESC`,
+            params
+        );
+
+        return tenders;
+
+    } catch (error) {
+        throw new Error('Error al buscar licitaciones: ' + error.message);
+    }
+};
+
 
 
 module.exports = {
     getRelevantTendersByClientId,
-    getTenderDetailsById
+    getTenderDetailsById,
+    getTendersByWords,
+    searchTenders
 };

@@ -107,7 +107,7 @@ def get_date_range(conn):
     end_date = hoy siempre.
     """
     cursor = conn.cursor()
-    cursor.execute("SELECT MAX(APTIMEOF) FROM LICITACIONES")
+    cursor.execute("SELECT MAX(PUBLIOF) FROM LICITACIONES")
     row = cursor.fetchone()
 
     end_date = date.today().strftime("%d%m%Y")
@@ -121,6 +121,8 @@ def get_date_range(conn):
 
 def to_search(conn, driver, wait ,start_date = None, end_date = None):
 
+    start_date, end_date = get_date_range(conn)
+
     driver.get("https://www.sicop.go.cr/app/")
 
 
@@ -133,7 +135,7 @@ def to_search(conn, driver, wait ,start_date = None, end_date = None):
     # por ejemplo una instrucción de clisk.
     driver.execute_script("arguments[0].click();", next_boton)
 
-    time.sleep(10)
+    time.sleep(3)
 
     iframes = driver.find_elements(By.TAG_NAME, "iframe")
     print("Number of iframes:", len(iframes))
@@ -164,6 +166,7 @@ def to_search(conn, driver, wait ,start_date = None, end_date = None):
         driver.execute_script("arguments[0].click();", next_boton)
 
     else:
+
         driver.execute_script("arguments[0].click();", next_boton)
 
 
@@ -272,7 +275,7 @@ def filter_tenders(data):
     return data
 
 def insert_to_db(conn, cursor, data, data_row_idx, institution_name, start_date, close_date,
-                 estimated_amount, description, term, state, df_prodSol):
+                 estimated_amount, description, term, state, publish_date, df_prodSol):
 
     try:
         # ── 1. ENTIDADES ──────────────────────────────────────────────────
@@ -298,8 +301,8 @@ def insert_to_db(conn, cursor, data, data_row_idx, institution_name, start_date,
 
         cursor.execute("""
             INSERT INTO LICITACIONES
-                (IDOF, APTIMEOF, ENDTIMEOF, ESTMONTOOF, DESCOF, PLAZOOF, STATUSOF, IDENTFK)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                (IDOF, APTIMEOF, ENDTIMEOF, ESTMONTOOF, DESCOF, PLAZOOF, STATUSOF, IDENTFK, PUBLIOF)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE IDLIC = LAST_INSERT_ID(IDLIC),
             STATUSOF = VALUES(STATUSOF)
         """, (
@@ -310,7 +313,8 @@ def insert_to_db(conn, cursor, data, data_row_idx, institution_name, start_date,
             description,
             term,
             state,
-            id_entidad
+            id_entidad,
+            parse_date(publish_date)
         ))
         conn.commit()
         id_lic = cursor.lastrowid
@@ -441,6 +445,12 @@ def get_db_data(data, driver, wait):
         )
         state = td_state.text
 
+        td_publish = driver.find_element(
+            By.XPATH,
+            "//th[@class='epcthl' and normalize-space()='Fecha/hora de publicación']/following-sibling::td[@class='eptdl']"
+        )
+        publish_date = td_publish.text
+
         # ── Tabla de productos ────────────────────────────────────────────
         td_prodSol = driver.find_element(
             By.XPATH,
@@ -489,6 +499,7 @@ def get_db_data(data, driver, wait):
             description      = description,
             term             = term,
             state            = state,
+            publish_date     = publish_date,
             df_prodSol       = df_prodSol
         )
         
@@ -682,6 +693,40 @@ def client_notification(email_cliente, licitaciones):
 
     print(f"[EMAIL] Notificación enviada a {email_cliente} ({len(licitaciones)} licitaciones)")
 
+def find_matching_tenders_by_words(conn, id_empresa, licitaciones_nuevas):
+    """Verifica si la descripción de la licitación contiene alguna palabra clave de la empresa."""
+    cursor = conn.cursor(dictionary=True)
+
+    cursor.execute("""
+        SELECT PALABRA FROM PALABRAS_EMPRESA
+        WHERE IDEMPFK = %s
+    """, (id_empresa,))
+
+    palabras = [row['PALABRA'].lower() for row in cursor.fetchall()]
+    cursor.close()
+
+    if not palabras:
+        return []
+
+    matches = []
+    for lic in licitaciones_nuevas:
+        desc = (lic.get('DESCOF') or '').lower()
+        if any(palabra in desc for palabra in palabras):
+            matches.append(lic)
+
+    return matches
+
+def register_licitaciones_empresa(conn, id_empresa, licitaciones, match_type):
+    """Inserta en LICITACIONES_EMPRESA el match entre empresa y licitación."""
+    cursor = conn.cursor()
+    for lic in licitaciones:
+        cursor.execute("""
+            INSERT IGNORE INTO LICITACIONES_EMPRESA (IDLICFK, IDEMPFK, MATCH_TYPE)
+            VALUES (%s, %s, %s)
+        """, (lic['IDLIC'], id_empresa, match_type))
+    conn.commit()
+    cursor.close()
+
 
 def update_existing_statuses(conn, driver, wait):
     """Re-visita licitaciones activas vencidas y actualiza su STATUSOF."""
@@ -691,7 +736,7 @@ def update_existing_statuses(conn, driver, wait):
 
     cursor_select.execute("""
         SELECT IDLIC, IDOF FROM LICITACIONES 
-        WHERE STATUSOF NOT IN ('Adjudicado', 'Desierto', 'Suspendido', 'Cancelado')
+        WHERE STATUSOF IN (' En recepción de ofertas', 'En recepción de ofertas')
         AND ENDTIMEOF < NOW()
     """)
     licitaciones_vencidas = cursor_select.fetchall()
@@ -755,13 +800,31 @@ def update_existing_statuses(conn, driver, wait):
             nuevo_estado = td_state.text.strip()
             print(f"[DEBUG] {lic['IDOF']} — estado extraído: '{nuevo_estado}'")
 
+            if nuevo_estado in [' En recepción de ofertas', 'En recepción de ofertas']:
+                
+                td_close = driver.find_element(
+                    By.XPATH,
+                    "//th[@class='epcthl' and normalize-space()='Cierre de recepción de ofertas']/following-sibling::td[@class='eptdl']"
+                    )
+                
+                close_date = td_close.text
+
+                cursor_update.execute(
+                    "UPDATE LICITACIONES SET ENDTIMEOF = %s WHERE IDLIC = %s",
+                    (parse_date(close_date), lic['IDLIC'])
+                )
+
             # ── 6. Actualizar en BD ───────────────────────────────────
             cursor_update.execute(
                 "UPDATE LICITACIONES SET STATUSOF = %s WHERE IDLIC = %s",
                 (nuevo_estado, lic['IDLIC'])
             )
             conn.commit()
-            print(f"[UPDATE] {lic['IDOF']} → {nuevo_estado}")
+
+            if close_date != None:
+
+                print(f"[UPDATE] {lic['IDOF']} → {nuevo_estado} | ENDTIMEOF actualizado a {close_date}")
+                print(f"[UPDATE] {lic['IDOF']} → {nuevo_estado}")
 
         except Exception as e:
             print(f"[ERROR] No se pudo actualizar {lic['IDOF']}: {e}")
@@ -809,17 +872,34 @@ def run_scraper():
         clientes = get_clients(conn)
         print(f"[5/6] {len(clientes)} clientes encontrados")
 
-        print("\n[6/6] Procesando notificaciones...")
+        print("\n[6/6] Procesando notificaciones y registrando matches...")
         for cliente in clientes:
-            matches = find_matching_tenders(cliente['productos'], nuevas, conn)
-            matches_sin_notificar = [m for m in matches if not already_notified(conn, cliente['IDEMPRESA'], m['IDLIC'])]
-            if matches_sin_notificar:
+            id_emp = cliente['IDEMPRESA']
+
+            # ── Match por productos ───────────────────────────────────────
+            matches_prod = find_matching_tenders(cliente['productos'], nuevas, conn)
+            if matches_prod:
+                register_licitaciones_empresa(conn, id_emp, matches_prod, 'PRODUCTO')
+                print(f"  [MATCH-PROD] {len(matches_prod)} licitaciones para empresa {id_emp}")
+
+            # ── Match por palabras clave ──────────────────────────────────
+            matches_word = find_matching_tenders_by_words(conn, id_emp, nuevas)
+            if matches_word:
+                register_licitaciones_empresa(conn, id_emp, matches_word, 'PALABRA')
+                print(f"  [MATCH-WORD] {len(matches_word)} licitaciones para empresa {id_emp}")
+
+            # ── Notificación (unión de ambos matches, sin duplicados) ─────
+            all_matches = {lic['IDLIC']: lic for lic in matches_prod + matches_word}.values()
+            sin_notificar = [m for m in all_matches if not already_notified(conn, id_emp, m['IDLIC'])]
+
+            if sin_notificar:
                 try:
-                    client_notification(cliente['CORREOEMPRESA'], matches_sin_notificar)
-                    register_notifications(conn, cliente['IDEMPRESA'], matches_sin_notificar)
+                    client_notification(cliente['CORREOEMPRESA'], sin_notificar)
+                    register_notifications(conn, id_emp, sin_notificar)
                     print(f"  [EMAIL] Enviado a {cliente['CORREOEMPRESA']}")
                 except Exception as email_err:
                     print(f"  [ERROR EMAIL] {cliente['CORREOEMPRESA']} — {email_err}")
+
 
     except Exception as e:
         print(f"\n[ERROR] run_scraper falló en ejecución: {e}")

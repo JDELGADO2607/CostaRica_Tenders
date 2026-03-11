@@ -62,4 +62,40 @@ const getProducts = async (req, res) => {
     }
 };
 
-module.exports = { register, login, logout, registerProduct, deleteProduct, getProducts };
+const registerWord = async (req, res) => {
+    try {
+        const { palabra } = req.body;
+        const empId = req.user.id;
+        const result = await empresaService.registerWord(palabra, empId);
+        res.status(201).json(result);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+};
+
+const deleteWord = async (req, res) => {
+    try {
+        const { wordId } = req.params;
+        const empId = req.user.id;
+        const result = await empresaService.deleteWord(wordId, empId);
+        res.status(200).json(result);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+};
+
+const getWords = async (req, res) => {
+    try {
+        const empId = req.user.id;
+        const result = await empresaService.getWords(empId);
+        res.status(200).json(result);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+};
+
+module.exports = { 
+    register, login, logout, 
+    registerProduct, deleteProduct, getProducts,
+    registerWord, deleteWord, getWords        // ← nuevas
+};
