@@ -11,12 +11,17 @@ Sistema de monitoreo automático de licitaciones gubernamentales de Costa Rica, 
 ### ¿Qué hace?
 
 1. **Establece conexión a la BD** — abre una conexión MySQL/MariaDB usando las variables del `.env`.
-2. **Scraping de SICOP** — abre Chrome con Selenium, navega al portal [sicop.go.cr](https://www.sicop.go.cr/app/), aplica filtro de fechas dinámico (desde la licitación más reciente en BD hasta hoy) y extrae todas las licitaciones paginadas disponibles.
-3. **Filtrado** — filtra únicamente licitaciones cuya descripción contenga alguno de los tipos de licitación configurados: `[LN], [LI], [LA], [LY], [LE], [LD]`.
-4. **Extracción de detalle e inserción en BD** — por cada licitación filtrada, navega a su página individual en SICOP y extrae: entidad, fechas de apertura/cierre, presupuesto estimado, descripción, plazo, estado y tabla completa de productos solicitados. Inserta todo en las tablas `ENTIDADES`, `LICITACIONES` y `PRODUCTOS_SOLICITADOS`.
-5. **Matching con clientes** — consulta los clientes registrados en `EMPRESA` y sus productos asociados en `PRODUCTOS_EMPRESA`. Para cada cliente, identifica qué licitaciones nuevas contienen al menos uno de sus productos.
-6. **Notificaciones por email** — envía un correo a cada cliente con las licitaciones relevantes que aún no hayan sido notificadas, y registra el envío en `NOTIFICACIONES` para evitar duplicados.
-7. **Cierre limpio** — cierra el driver de Chrome y la conexión a BD al finalizar, incluso si ocurre un error.
+2. **Actualiza estados vencidos** — re-visita licitaciones activas cuya fecha de cierre ya pasó y actualiza su estado en BD.
+3. **Scraping de SICOP** — abre Chrome con Selenium, navega al portal [sicop.go.cr](https://www.sicop.go.cr/app/), aplica filtro de fechas dinámico (desde la licitación más reciente en BD hasta hoy) y extrae todas las licitaciones paginadas disponibles.
+4. **Filtrado** — filtra únicamente licitaciones cuya descripción contenga alguno de los tipos de licitación configurados: `[LN], [LI], [LA], [LY], [LE], [LD]`.
+5. **Extracción de detalle e inserción en BD** — por cada licitación filtrada, navega a su página individual en SICOP y extrae: entidad, fechas de apertura/cierre/publicación, presupuesto estimado, descripción, plazo, estado y tabla completa de productos solicitados. Inserta todo en las tablas `ENTIDADES`, `LICITACIONES` y `PRODUCTOS_SOLICITADOS`.
+6. **Matching con clientes** — para cada cliente registrado en `EMPRESA`, identifica qué licitaciones nuevas:
+   - Contienen productos que el cliente vende (`MATCH_TYPE = 'PRODUCTO'`)
+   - Contienen palabras clave registradas por el cliente en su descripción (`MATCH_TYPE = 'PALABRA'`)
+   
+   Registra los matches en `LICITACIONES_EMPRESA`.
+7. **Notificaciones por email** — envía un correo a cada cliente con las licitaciones relevantes (por producto o por palabra) que aún no hayan sido notificadas, y registra el envío en `NOTIFICACIONES` para evitar duplicados.
+8. **Cierre limpio** — cierra el driver de Chrome y la conexión a BD al finalizar, incluso si ocurre un error.
 
 ---
 
@@ -168,11 +173,6 @@ Retorna todos los productos registrados para la empresa autenticada.
 
 **Autenticación:** ✅ Requerida
 
-**Ejemplo de URL:**
-```
-GET /empresa/products
-```
-
 **Respuesta exitosa `200`:**
 ```json
 [
@@ -180,12 +180,67 @@ GET /empresa/products
     "IDPROD": 1042,
     "CODPROD": "8014170192163163",
     "NAMEPROD": "Arroz blanco grano largo 1kg"
-  },
-  {
-    "IDPROD": 1089,
-    "CODPROD": "2517250392235372",
-    "NAMEPROD": "Aceite vegetal 1 litro"
   }
+]
+```
+
+---
+
+### `POST /empresa/words`
+Registra una palabra clave para la empresa. Las palabras se normalizan a minúsculas. Al registrar una palabra, el sistema recalcula automáticamente los matches en `LICITACIONES_EMPRESA`.
+
+**Autenticación:** ✅ Requerida
+
+**Body (JSON):**
+```json
+{
+  "palabra": "cemento"
+}
+```
+
+**Respuesta exitosa `201`:**
+```json
+{
+  "id": 3,
+  "palabra": "cemento",
+  "empId": 5
+}
+```
+
+**Respuesta error `400`:**
+```json
+{ "error": "Error al registrar la palabra: La palabra ya está registrada" }
+```
+
+---
+
+### `DELETE /empresa/words/:id`
+Elimina una palabra clave de la empresa. Al eliminar, recalcula automáticamente los matches en `LICITACIONES_EMPRESA`.
+
+**Autenticación:** ✅ Requerida
+
+**Ejemplo de URL:**
+```
+DELETE /empresa/words/3
+```
+
+**Respuesta exitosa `200`:**
+```json
+{ "deleted": true }
+```
+
+---
+
+### `GET /empresa/words`
+Retorna todas las palabras clave registradas para la empresa autenticada.
+
+**Autenticación:** ✅ Requerida
+
+**Respuesta exitosa `200`:**
+```json
+[
+  { "IDPALABRA": 1, "PALABRA": "cemento" },
+  { "IDPALABRA": 2, "PALABRA": "tubería" }
 ]
 ```
 
@@ -194,7 +249,7 @@ GET /empresa/products
 ## `/tenders` — Consulta de Licitaciones
 
 ### `GET /tenders`
-Retorna las licitaciones relevantes para la empresa autenticada, basadas en los productos que tiene registrados. Si la empresa no tiene productos registrados, devuelve todas las licitaciones activas.
+Retorna las licitaciones relevantes para la empresa autenticada, basadas en los productos que tiene registrados (`MATCH_TYPE = 'PRODUCTO'`). Si la empresa no tiene productos registrados, devuelve todas las licitaciones.
 
 **Autenticación:** ✅ Requerida
 
@@ -220,6 +275,80 @@ GET /tenders?status=recepción
     "ENDTIMEOF": "2026-03-04T16:00:00.000Z",
     "STATUSOF": "En recepción de ofertas",
     "DESCOF": "Suministro de abarrotes y alimentos frescos para el CECUDI"
+  }
+]
+```
+
+---
+
+### `GET /tenders/words`
+Retorna las licitaciones asociadas a la empresa por coincidencia de palabras clave (`MATCH_TYPE = 'PALABRA'`).
+
+**Autenticación:** ✅ Requerida
+
+**Query params opcionales:**
+
+| Parámetro | Tipo | Descripción |
+|---|---|---|
+| `status` | `string` | Filtra por estado de la licitación (búsqueda parcial) |
+
+**Ejemplos de URL:**
+```
+GET /tenders/words
+GET /tenders/words?status=Publicado
+```
+
+**Respuesta exitosa `200`:**
+```json
+[
+  {
+    "IDLIC": 210,
+    "IDOF": "2026LA-000012-0001200001",
+    "APTIMEOF": "2026-01-10T08:00:00.000Z",
+    "ENDTIMEOF": "2026-04-01T16:00:00.000Z",
+    "STATUSOF": "En recepción de ofertas",
+    "DESCOF": "Compra de cemento para obras de infraestructura"
+  }
+]
+```
+
+---
+
+### `GET /tenders/search`
+Búsqueda combinada de licitaciones dentro de las asociadas a la empresa. Todos los parámetros son opcionales y combinables. Si no se envía ninguno, devuelve todas las licitaciones asociadas a la empresa.
+
+**Autenticación:** ✅ Requerida
+
+**Query params opcionales:**
+
+| Parámetro | Tipo | Descripción |
+|---|---|---|
+| `keyword` | `string` | Busca en la descripción de la licitación |
+| `productName` | `string` | Busca por nombre de producto en la descripción |
+| `institution` | `string` | Busca por nombre de institución (búsqueda parcial) |
+| `tenderId` | `string` | Busca por número de procedimiento (`IDOF`) |
+
+**Ejemplos de URL:**
+```
+GET /tenders/search?keyword=cemento
+GET /tenders/search?institution=ministerio
+GET /tenders/search?tenderId=2024-001
+GET /tenders/search?productName=tubería&institution=municipio
+```
+
+**Respuesta exitosa `200`:**
+```json
+[
+  {
+    "IDLIC": 210,
+    "IDOF": "2026LA-000012-0001200001",
+    "APTIMEOF": "2026-01-10T08:00:00.000Z",
+    "ENDTIMEOF": "2026-04-01T16:00:00.000Z",
+    "STATUSOF": "En recepción de ofertas",
+    "DESCOF": "Compra de cemento para obras de infraestructura",
+    "ESTMONTOOF": "₡12.000.000",
+    "NOMBREENT": "Ministerio de Obras Públicas",
+    "MATCH_TYPE": "PALABRA"
   }
 ]
 ```
